@@ -12,6 +12,7 @@ from __future__ import annotations
 import email
 import imaplib
 import json
+from pathlib import Path
 import logging
 import os
 import re
@@ -1196,13 +1197,46 @@ _INSTANT: list[tuple[re.Pattern[str], Any]] = [
         lambda m: ("media_control", {"action": "mute"}),
     ),
     (
-        # The media key also pauses a web video with sound (YouTube, a Facebook reel).
         re.compile(
-            r"(pause|play|resume|unpause)( it| this| that| the)?"
-            r"( music| song| video| media| reel)?( again)?",
+            r"save (?:youtube )?playlist ([a-z0-9][a-z0-9 ._-]{0,60}?) (https?://\S+)",
             re.I,
         ),
-        lambda m: ("media_control", {"action": "play_pause"}),
+        lambda m: _save_youtube_playlist(m.group(1), m.group(2)),
+    ),
+    (
+        re.compile(
+            r"(?:please )?open youtube(?: (?:in|on|with) ([a-z0-9][a-z0-9 -]{1,30}?))?"
+            r" and play(?: (.+?))?(?:[.!])?$",
+            re.I,
+        ),
+        lambda m: _open_youtube_play(m.group(2) or "", m.group(1)),
+    ),
+    (
+        re.compile(
+            r"(?:please )?play (.+?) (?:on|in|from)(?: my)? youtube"
+            r"(?: (?:in|on|with) ([a-z0-9][a-z0-9 -]{1,30}?))?(?:[.!])?$",
+            re.I,
+        ),
+        lambda m: _open_youtube_play(m.group(1), m.group(2)),
+    ),
+    (
+        re.compile(
+            r"(?:please )?play (?:the )?(next|previous|prev|last)"
+            r"(?: (?:song|track|video))?(?: (?:in|on) ([a-z0-9][a-z0-9 -]{1,30}?))?"
+            r"(?: please)?[.!]?",
+            re.I,
+        ),
+        lambda m: _mac_browser_media(m.group(1), m.group(2)),
+    ),
+    (
+        # The media key also pauses a web video with sound (YouTube, a Facebook reel).
+        re.compile(
+            r"(?:please )?(pause|play|resume|unpause|next|skip|previous|prev|last)"
+            r"(?: (?:it|this|that|the|my))?(?: (?:music|song|track|video|media|reel|playlist))?"
+            r"(?: (?:in|on) ([a-z0-9][a-z0-9 -]{1,30}?))?(?: again| please)?[.!]?",
+            re.I,
+        ),
+        lambda m: _mac_browser_media(m.group(1), m.group(2)),
     ),
     (
         # A plain scroll needs no model round (Open Skydive's instant grammar too).
@@ -1318,6 +1352,229 @@ _INSTANT: list[tuple[re.Pattern[str], Any]] = [
         lambda m: _quit_mac_app(m.group(1)),
     ),
 ]
+
+_YT_PLAYLISTS_FILE = Path.home() / ".openjarvis" / "youtube_playlists.json"
+
+
+def _load_youtube_playlists() -> dict[str, str]:
+    try:
+        if _YT_PLAYLISTS_FILE.exists():
+            data = json.loads(_YT_PLAYLISTS_FILE.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return {
+                    str(k): str(v)
+                    for k, v in data.items()
+                    if isinstance(k, str) and isinstance(v, str)
+                }
+    except Exception:
+        logger.warning("Failed to load youtube_playlists.json", exc_info=True)
+    return {}
+
+
+def _is_youtube_url(url: str) -> bool:
+    from urllib.parse import urlparse
+
+    parsed = urlparse(url.strip())
+    host = (parsed.hostname or "").lower()
+    return parsed.scheme == "https" and host in (
+        "youtube.com",
+        "www.youtube.com",
+        "music.youtube.com",
+        "m.youtube.com",
+        "youtu.be",
+    )
+
+
+def _save_youtube_playlist(name: str, url: str) -> str:
+    clean_name = name.strip()
+    clean_url = url.strip()
+    if not clean_name or not _is_youtube_url(clean_url):
+        return "Give a playlist name and a valid https://youtube.com/... URL."
+    items = _load_youtube_playlists()
+    items[clean_name] = clean_url
+    _YT_PLAYLISTS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    _YT_PLAYLISTS_FILE.write_text(
+        json.dumps(items, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+    return f"Saved YouTube playlist '{clean_name}'."
+
+
+def _open_youtube_play(raw_query: str, raw_browser: str | None = None) -> str | None:
+    """Open YouTube in Brave (default) or a chosen browser and play a saved or searched playlist."""
+    if sys.platform != "darwin":
+        return None
+    import subprocess
+    from urllib.parse import quote_plus
+
+    from ultron.server import pc_control
+
+    browser_target = raw_browser.strip() if raw_browser else "Brave Browser"
+    found = pc_control._find_mac_app(browser_target)
+    if found is None or found[0] not in _MAC_BROWSERS:
+        if raw_browser:
+            return None
+        found = pc_control._find_mac_app("Google Chrome") or pc_control._find_mac_app("Safari")
+    browser_path = found[1] if found else None
+    browser_name = browser_path.stem if browser_path else "your default browser"
+
+    q = raw_query.strip()
+    q = re.sub(
+        r"\b(from my youtube|from youtube|on my youtube|on youtube|in my youtube|that i want|i want)\b",
+        "",
+        q,
+        flags=re.I,
+    )
+    q = re.sub(r"^(?:the|my)\s+", "", q.strip(), flags=re.I)
+    q = re.sub(r"\s+(?:playlist|music)$", "", q.strip(), flags=re.I).strip()
+    if q.lower() in ("", "playlist", "my playlist", "the playlist", "music", "something"):
+        url = "https://www.youtube.com/feed/playlists"
+        msg = f"Opened your YouTube playlists in {browser_name}."
+    else:
+        saved = _load_youtube_playlists()
+        nq = pc_control._norm_app_key(q)
+        match = next(
+            (
+                (k, v)
+                for k, v in saved.items()
+                if pc_control._norm_app_key(k) == nq
+                or (nq and nq in pc_control._norm_app_key(k))
+            ),
+            None,
+        )
+        if match and _is_youtube_url(match[1]):
+            url = match[1]
+            msg = f"Opened saved playlist '{match[0]}' in {browser_name}."
+        else:
+            url = f"https://www.youtube.com/results?search_query={quote_plus(q)}"
+            msg = (
+                f"Opened YouTube search for '{q}' in {browser_name}. "
+                "(Send its URL or say 'save playlist <name> <url>' for one-step play.)"
+            )
+
+    if browser_path is not None:
+        r = subprocess.run(
+            ["open", "-a", str(browser_path), url],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if r.returncode != 0:
+            err = (r.stderr or r.stdout).strip()
+            return f"Couldn't open YouTube in {browser_name}: {err}" if err else f"Couldn't open YouTube in {browser_name}."
+    else:
+        import webbrowser
+
+        webbrowser.open(url)
+    return msg
+
+
+def _mac_browser_media(action: str, raw_browser: str | None = None) -> Any:
+    """Control YouTube playback (play/resume/pause/next/previous) in a macOS browser or via media keys."""
+    if sys.platform != "darwin":
+        act_map = {
+            "play": "play_pause",
+            "resume": "play_pause",
+            "unpause": "play_pause",
+            "pause": "play_pause",
+            "next": "next",
+            "skip": "next",
+            "previous": "previous",
+            "prev": "previous",
+            "last": "previous",
+        }
+        return ("media_control", {"action": act_map.get(action.lower(), "play_pause")})
+
+    import subprocess
+
+    from ultron.server import assistant_tools, pc_control
+
+    act = action.lower()
+    if act in ("play", "resume", "unpause"):
+        norm = "play"
+        js = "(function(){var v=document.querySelector('video');if(!v)return 'no_video';if(v.paused){v.play();return 'playing';}return 'already_playing';})()"
+        media_key = "play_pause"
+    elif act == "pause":
+        norm = "pause"
+        js = "(function(){var v=document.querySelector('video');if(!v)return 'no_video';if(!v.paused){v.pause();return 'paused';}return 'already_paused';})()"
+        media_key = "play_pause"
+    elif act in ("next", "skip"):
+        norm = "next"
+        js = "(function(){var b=document.querySelector('.ytp-next-button');if(b){b.click();return 'next';}return 'no_btn';})()"
+        media_key = "next"
+    else:
+        norm = "previous"
+        js = "(function(){var b=document.querySelector('.ytp-prev-button');var v=document.querySelector('video');if(b){b.click();return 'previous';}if(v){v.currentTime=0;return 'restarted';}return 'no_btn';})()"
+        media_key = "previous"
+
+    if raw_browser:
+        found = pc_control._find_mac_app(raw_browser)
+        if found is None or found[0] not in _MAC_BROWSERS:
+            return None
+        bkey, app_path = found
+        if bkey == "safari":
+            script = (
+                'tell application "Safari"\n'
+                "  repeat with w in windows\n"
+                "    repeat with t in tabs of w\n"
+                '      if (URL of t) contains "youtube.com" then\n'
+                f'        return do JavaScript "{js}" in t\n'
+                "      end if\n"
+                "    end repeat\n"
+                "  end repeat\n"
+                '  return "no_yt_tab"\n'
+                "end tell"
+            )
+        else:
+            bname = app_path.stem
+            script = (
+                f'tell application "{bname}"\n'
+                "  repeat with w in windows\n"
+                "    repeat with t in tabs of w\n"
+                '      if (URL of t) contains "youtube.com" then\n'
+                f'        return execute t javascript "{js}"\n'
+                "      end if\n"
+                "    end repeat\n"
+                "  end repeat\n"
+                '  return "no_yt_tab"\n'
+                "end tell"
+            )
+        r = subprocess.run(
+            ["osascript", "-e", script],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        out = r.stdout.strip()
+        err = r.stderr.strip()
+        if r.returncode == 0:
+            labels = {
+                "playing": f"Resumed YouTube in {app_path.stem}.",
+                "already_playing": f"YouTube is already playing in {app_path.stem}.",
+                "paused": f"Paused YouTube in {app_path.stem}.",
+                "already_paused": f"YouTube is already paused in {app_path.stem}.",
+                "next": f"Skipped to the next video in {app_path.stem}.",
+                "previous": f"Went back to the previous video in {app_path.stem}.",
+                "restarted": f"Restarted the current video in {app_path.stem}.",
+                "no_yt_tab": f"No YouTube tab is open in {app_path.stem}.",
+                "no_video": f"Couldn't find a video element in {app_path.stem}'s YouTube tab.",
+                "no_btn": f"Couldn't find the {norm} button in {app_path.stem}'s YouTube tab.",
+            }
+            if out in labels:
+                return labels[out]
+        if "JavaScript through AppleScript" in err or "Allow JavaScript" in err:
+            assistant_tools._mac_media_key(media_key)
+            return (
+                f"Sent {norm} media key. "
+                f"(Tip: enable View → Developer → Allow JavaScript from Apple Events in {app_path.stem} for exact tab-only control.)"
+            )
+        assistant_tools._mac_media_key(media_key)
+        return f"Sent {norm} media key."
+
+    assistant_tools._mac_media_key(media_key)
+    return f"Done: {norm}."
+
 
 _MAC_BROWSERS = {
     "google chrome",

@@ -484,6 +484,82 @@ _VK = {
 }
 
 
+def _mac_media_key(action: str) -> bool:
+    """Send a native macOS media key via Quartz/AppKit."""
+    codes = {"play_pause": 16, "stop": 16, "next": 17, "previous": 18}
+    key_code = codes.get(action)
+    if key_code is None:
+        return False
+    import Quartz
+    from AppKit import NSEvent
+
+    for down in (True, False):
+        flags = 0xA00 if down else 0xB00
+        data1 = (key_code << 16) | flags
+        ev = NSEvent.otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2_(
+            14,  # NSSystemDefined
+            (0, 0),
+            flags,
+            0,
+            0,
+            0,
+            8,  # NX_SUBTYPE_AUX_CONTROL_BUTTONS
+            data1,
+            -1,
+        )
+        if ev is not None:
+            Quartz.CGEventPost(0, ev.CGEvent())
+    return True
+
+
+def _mac_media_control(action: str, level_raw: Any = None) -> str:
+    """macOS implementation of media_control (volume via osascript, playback via media keys)."""
+    if action == "set_volume":
+        level = max(0, min(int(level_raw or 0), 100))
+        subprocess.run(
+            ["osascript", "-e", f"set volume output volume {level}"],
+            capture_output=True,
+            check=False,
+        )
+        return f"Volume set to {level}%."
+    if action == "volume_up":
+        subprocess.run(
+            [
+                "osascript",
+                "-e",
+                "set volume output volume ((output volume of (get volume settings)) + 10)",
+            ],
+            capture_output=True,
+            check=False,
+        )
+        return "Volume up 10%."
+    if action == "volume_down":
+        subprocess.run(
+            [
+                "osascript",
+                "-e",
+                "set volume output volume ((output volume of (get volume settings)) - 10)",
+            ],
+            capture_output=True,
+            check=False,
+        )
+        return "Volume down 10%."
+    if action == "mute":
+        subprocess.run(
+            [
+                "osascript",
+                "-e",
+                "set volume output muted (not (output muted of (get volume settings)))",
+            ],
+            capture_output=True,
+            check=False,
+        )
+        return "Done: mute toggled."
+    if _mac_media_key(action):
+        return f"Done: {action.replace('_', ' ')}."
+    return f"Unknown media action {action}."
+
+
 def _tap(vk: int, times: int = 1) -> None:
     for _ in range(times):
         ctypes.windll.user32.keybd_event(vk, 0, 0, 0)
@@ -755,6 +831,8 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
 
     if name == "media_control":
         action = str(args.get("action", "")).lower().replace(" ", "_").replace("-", "_")
+        if sys.platform == "darwin":
+            return _mac_media_control(action, args.get("level"))
         if action == "set_volume":
             level = max(0, min(int(args.get("level") or 0), 100))
             _tap(_VK["volume_down"], 50)  # to 0, then up in 2% steps
