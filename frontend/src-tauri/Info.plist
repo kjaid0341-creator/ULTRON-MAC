@@ -10,5 +10,11 @@
     <key>NSAllowsArbitraryLoadsInWebContent</key>
     <true/>
   </dict>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Ultron needs microphone access for voice commands in the desktop window.</string>
+  <key>NSCameraUsageDescription</key>
+  <string>Ultron uses the camera only while Vision Mode is turned on.</string>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>Ultron uses Apple Events only when you ask to control or quit a specific Mac app.</string>
 </dict>
 </plist>

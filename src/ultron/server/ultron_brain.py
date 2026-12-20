@@ -1801,6 +1801,9 @@ repo = Path(sys.argv[1])
 time.sleep(1.5)
 
 applescript = '''
+if application id "com.ultron.desktop" is running then
+  tell application id "com.ultron.desktop" to quit
+end if
 if application "Google Chrome" is running then
   tell application "Google Chrome"
     repeat with wi from (count of windows) to 1 by -1
@@ -2404,8 +2407,10 @@ _ALLOWED_ORIGINS = {
     for o in os.environ.get("ULTRON_ALLOWED_ORIGINS", _HUD_ORIGINS).split(",")
     if o.strip()
 } | {
-    "http://tauri.localhost"
-}  # the Android app's webview (any other app is a local program anyway)
+    "tauri://localhost",
+    "http://tauri.localhost",
+    "https://tauri.localhost",
+}  # Tauri desktop/mobile webview origins (macOS/Linux, Windows/Android)
 
 
 def _check(request: Request, json_body: bool = False) -> None:

@@ -120,7 +120,22 @@ def _wait_until(fn, timeout: float = 45.0, interval: float = 0.5) -> bool:
 
 
 def open_hud() -> None:
-    """Open or focus the Ultron HUD window (avoiding the 'Ultron.app' bundle name collision)."""
+    """Open or focus the native Ultron Tauri window, falling back to Chrome."""
+    native_app = Path("/Applications/Ultron.app")
+    if native_app.exists():
+        r = subprocess.run(
+            ["open", str(native_app)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if r.returncode == 0:
+            log.info("Opened/focused native Tauri app: %s", native_app)
+            return
+        log.warning(
+            "Native Ultron.app launch failed: %s", (r.stderr or r.stdout).strip()
+        )
+
     focus_script = """
 if application "Google Chrome" is running then
   tell application "Google Chrome"
