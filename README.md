@@ -97,6 +97,53 @@ Pilot looks at up to 8 screens per request. For a long job it stops and asks; sa
 
 ---
 
+## macOS Edition (`ULTRON-MAC`)
+
+This fork adds native macOS convenience features on top of OpenUltron while keeping all upstream functionality and OpenJarvis credits intact.
+
+### What's added for macOS
+
+- **No-Terminal menu-bar launcher (`~/Applications/Ultron.app`):** [`src/ultron/ultron_mac.py`](src/ultron/ultron_mac.py) starts and supervises **OmniRoute** (`127.0.0.1:20128`), the **Ultron backend** (`127.0.0.1:8000`), and the **Vite HUD** (`127.0.0.1:5173`) silently (adopting already-running services and logging to `~/.openjarvis/`). Menu-bar controls let you open the HUD, check live status (`OmniRoute · Backend · UI`), toggle voice wake, test the wake response, repair/restart services, open logs, or quit with or without stopping servers.
+- **Local `"charge the Ultron"` wake word:** Uses on-device `faster-whisper` (`base`, `int8`, CPU) so microphone audio never leaves your Mac. Saying `"charge the Ultron"` (or close phonetic variants like `"charge Ultron"` / `"charge the altron"`) responds `"Ultron is online, sir."`, ensures all services are up, and opens/focuses the HUD.
+- **Auto-start on login (`LaunchAgent`):** [`scripts/install_mac_app.py`](scripts/install_mac_app.py) installs `~/Library/LaunchAgents/com.openultron.mac.plist` (`RunAtLoad = true`) so the menu-bar app starts automatically when you log in after a reboot.
+- **Expanded macOS app discovery & normalized matching:** [`src/ultron/server/pc_control.py`](src/ultron/server/pc_control.py) scans `/Applications`, `/System/Applications`, `/System/Applications/Utilities`, `/Applications/Utilities`, `/System/Library/CoreServices/Applications`, `~/Applications`, `~/Applications/*.localized` (Chrome/Brave web apps), and `Finder.app`, with exact space/hyphen-normalized matching (e.g. `anti-gravity IDE` → `Antigravity IDE.app`, `Face Time` → `FaceTime.app`, `Whats App` → `WhatsApp.app`) and short aliases (`chrome`, `brave`, `settings`, `system preferences`, `files`, `file explorer`, `find my`, `voice memos`, `quicktime`, `keychain`).
+- **Exact bundle-ID `Quit` / `Close <App>`:** [`src/ultron/server/ultron_brain.py`](src/ultron/server/ultron_brain.py) looks up each app's `CFBundleIdentifier` and quits only that app via AppleScript if it is currently running. `Finder`, `Terminal`, and `Antigravity` are protected by default.
+- **Instant `open <site> in <browser>`:** Opens known sites (GitHub, YouTube, Gmail, Google, WhatsApp Web, Stack Overflow, etc.) or validated `http(s)` URLs in a specific installed browser (e.g. `open GitHub in Google Chrome`, `open YouTube in Brave`, `open github.com in Safari`).
+- **GitHub repo creation via `gh`:** Saying `Open GitHub and make a new repository` opens `https://github.com/new`. Giving a name (e.g. `Open GitHub and make a new repository named ultron`, `create github repo my-app public`) defaults to **private** unless you say `public`, asks **`Create <visibility> GitHub repo '<name>'? Say yes or cancel.`**, preserves a trailing `"ultron"` in repo names, and runs `gh repo create` using your existing `gh` keyring login.
+- **Port `5173` restart fix:** [`src/ultron/cli/gui_cmd.py`](src/ultron/cli/gui_cmd.py) enables `SO_REUSEADDR` in `_port_free()` on macOS/Linux only so rapid restarts don't fail on lingering `TIME_WAIT` sockets.
+
+### macOS Quick Start
+
+```bash
+git clone https://github.com/kjaid0341-creator/ULTRON-MAC.git OpenUltron
+cd OpenUltron
+uv sync --python 3.11 --extra desktop --extra voice --extra ultron-desktop --extra browser
+cd frontend && npm install && cd ..
+# Optional if Vite warns about unresolved `three` modules:
+# cd frontend && npm install three && cd ..
+```
+
+1. **OmniRoute (free model router):** Install globally with `npm install -g omniroute`, keep `STORAGE_ENCRYPTION_KEY` set in `~/.omniroute/.env`, open `http://127.0.0.1:20128`, add your NVIDIA (and optional OpenRouter) key yourself, create a combo named **`ultron-free`**, and keep client API-key auth **off**. *(Instant `open`, `quit`, `open <site> in <browser>`, and `GitHub repo` shortcuts work even without OmniRoute.)*
+2. **Optional GitHub CLI login** (for voice repo creation): run `gh auth login`.
+3. **Install the menu-bar app & login `LaunchAgent`:**
+
+   ```bash
+   .venv/bin/python scripts/install_mac_app.py --install-launch-agent
+   ```
+
+   Approve the one-time macOS **Microphone** prompt (and **Automation** prompt the first time you quit an app or control another app).
+4. **Say `"charge the Ultron"`** (or click the red dot icon in the macOS menu bar → **Open Ultron HUD**).
+
+### macOS notes & limitations
+
+- **Powered-off Mac:** No app can listen while the Mac is shut down; the `LaunchAgent` starts the wake listener automatically once you power back on and log in.
+- **Quit menu app vs. close window:** Closing the Ultron HUD window (or Terminals) keeps `"charge the Ultron"` active as long as the red menu-bar dot is running. Clicking **Quit Menu App** or **Quit Everything** turns off the wake listener until you reopen `~/Applications/Ultron.app` or log in again.
+- **Chrome web app behavior:** If you run Ultron as a Chrome web app (`~/Applications/Chrome Apps.localized/Ultron.app`), running `Quit Google Chrome` will also close that Chrome-hosted window.
+- **Windows-only features:** Pilot mode (UI Automation mouse/keyboard control), the floating desktop orb, `system_status` (`C:\`), `clean_temp_files` (`C:\Windows\Temp`), and startup app management (`winreg`) are Windows-only.
+- **Logs:** `~/.openjarvis/mac_app.log`, `~/.openjarvis/omniroute.log`, `~/.openjarvis/server.log`, and `~/.openjarvis/frontend.log`.
+
+---
+
 ## Everything it does
 
 - 🎙️ **Hands-free.** Offline "Ultron" wake word, offline speech-to-text, a deep metallic voice.
