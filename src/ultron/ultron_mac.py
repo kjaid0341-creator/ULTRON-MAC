@@ -44,7 +44,7 @@ SR = 16000
 CHUNK = 1280  # 80 ms frames
 
 CHARGE_WAKE_RE = re.compile(
-    r"\bcharge\s+(?:the\s+|a\s+|my\s+|up\s+)?"
+    r"\bcharge\b(?:\s+\w+){0,2}\s+"
     r"(?:ultron|ultrons|ultran|altron|all\s*tron|ul\s*tron|ultra\s*on)\b",
     re.I,
 )
@@ -120,17 +120,39 @@ def _wait_until(fn, timeout: float = 45.0, interval: float = 0.5) -> bool:
 
 
 def open_hud() -> None:
-    """Open or focus the Ultron HUD window."""
-    chrome_pwa = Path.home() / "Applications" / "Chrome Apps.localized" / "Ultron.app"
-    if chrome_pwa.exists():
-        r = subprocess.run(
-            ["open", "-a", str(chrome_pwa)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if r.returncode == 0:
-            return
+    """Open or focus the Ultron HUD window (avoiding the 'Ultron.app' bundle name collision)."""
+    focus_script = """
+if application "Google Chrome" is running then
+  tell application "Google Chrome"
+    repeat with w in windows
+      set idx to 0
+      repeat with t in tabs of w
+        set idx to idx + 1
+        try
+          set u to URL of t
+          if u starts with "http://127.0.0.1:5173" or u starts with "http://localhost:5173" then
+            set active tab index of w to idx
+            set index of w to 1
+            activate
+            return "focused"
+          end if
+        end try
+      end repeat
+    end repeat
+  end tell
+end if
+return "not_open"
+"""
+    r = subprocess.run(
+        ["osascript", "-e", focus_script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if r.returncode == 0 and r.stdout.strip() == "focused":
+        log.info("Focused existing Ultron HUD window")
+        return
+
     chrome = Path("/Applications/Google Chrome.app")
     if chrome.exists():
         r = subprocess.run(
@@ -140,8 +162,11 @@ def open_hud() -> None:
             check=False,
         )
         if r.returncode == 0:
+            log.info("Opened Ultron HUD via Chrome --app=%s", HUD_URL)
             return
+        log.warning("Chrome --app launch failed: %s", (r.stderr or r.stdout).strip())
     webbrowser.open(HUD_URL)
+    log.info("Opened Ultron HUD via default browser: %s", HUD_URL)
 
 
 def speak_greeting(text: str = WAKE_REPLY) -> None:
