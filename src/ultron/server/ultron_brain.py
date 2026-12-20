@@ -1787,7 +1787,7 @@ _QUIT_ULTRON_RE = re.compile(
 
 
 def _quit_ultron() -> str:
-    """Shut down Ultron cleanly on macOS: HUD tab/window, wake listener, frontend, OmniRoute, backend."""
+    """Shut down Ultron's HUD, frontend, OmniRoute, and backend while keeping the local wake listener in standby."""
     if sys.platform != "darwin":
         return "Quit Ultron is configured for macOS only."
     import subprocess
@@ -1835,12 +1835,6 @@ def _stop_pid_if_matches(pid: int, needle: str) -> None:
         except OSError:
             pass
 
-lock_file = Path.home() / ".openjarvis" / "mac_app.lock"
-if lock_file.exists():
-    raw = lock_file.read_text(encoding="utf-8").strip()
-    if raw.isdigit():
-        _stop_pid_if_matches(int(raw), "ultron.ultron_mac")
-
 for port, needle in ((5173, "vite"), (20128, "omniroute")):
     out = subprocess.run(
         ["lsof", "-nP", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"],
@@ -1863,7 +1857,7 @@ if ultron_bin.exists():
         stderr=subprocess.DEVNULL,
         start_new_session=True,
     )
-    return "Shutting down Ultron, sir."
+    return "Shutting down Ultron, sir. Say 'Charge the Ultron' anytime to wake me back up."
 
 
 def _instant(conv: str, said: str) -> str | None:
