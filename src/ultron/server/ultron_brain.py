@@ -1298,6 +1298,14 @@ _INSTANT: list[tuple[re.Pattern[str], Any]] = [
         lambda m: _open_github_new(),
     ),
     (
+        re.compile(
+            r"(?:please )?(?:open|launch|go to) (\S+(?: \S+){0,2}) "
+            r"(?:in|on|with|using) ([a-z0-9][a-z0-9 -]{1,30}?)(?: please)?[.!]?",
+            re.I,
+        ),
+        lambda m: _open_site_in_browser(m.group(1), m.group(2)),
+    ),
+    (
         re.compile(r"(open|launch|start) ([a-z0-9][a-z0-9 —'-]{1,44})", re.I),
         lambda m: ("open_app", {"name": m.group(2).strip()}),
     ),
@@ -1310,6 +1318,86 @@ _INSTANT: list[tuple[re.Pattern[str], Any]] = [
         lambda m: _quit_mac_app(m.group(1)),
     ),
 ]
+
+_MAC_BROWSERS = {
+    "google chrome",
+    "brave browser",
+    "safari",
+    "firefox",
+    "arc",
+    "microsoft edge",
+    "opera",
+    "chromium",
+    "vivaldi",
+}
+_KNOWN_SITES = {
+    "github": "https://github.com",
+    "youtube": "https://www.youtube.com",
+    "google": "https://www.google.com",
+    "gmail": "https://mail.google.com",
+    "chatgpt": "https://chatgpt.com",
+    "reddit": "https://www.reddit.com",
+    "instagram": "https://www.instagram.com",
+    "whatsapp": "https://web.whatsapp.com",
+    "whatsappweb": "https://web.whatsapp.com",
+    "twitter": "https://x.com",
+    "x": "https://x.com",
+    "linkedin": "https://www.linkedin.com",
+    "stackoverflow": "https://stackoverflow.com",
+    "wikipedia": "https://www.wikipedia.org",
+    "netflix": "https://www.netflix.com",
+    "spotify": "https://open.spotify.com",
+    "unstop": "https://unstop.com",
+}
+
+
+def _open_site_in_browser(raw_site: str, raw_browser: str) -> str | None:
+    """Open a known site or http(s) URL in one specific installed macOS browser."""
+    if sys.platform != "darwin":
+        return None
+    import subprocess
+    from urllib.parse import urlparse
+
+    from ultron.server import pc_control
+
+    found = pc_control._find_mac_app(raw_browser)
+    if found is None or found[0] not in _MAC_BROWSERS:
+        return None
+    _key, app_path = found
+
+    site = raw_site.strip()
+    norm_site = pc_control._norm_app_key(site)
+    if norm_site in _KNOWN_SITES:
+        url = _KNOWN_SITES[norm_site]
+    elif " " not in site and "." in site:
+        cand = site if "://" in site else f"https://{site}"
+        parsed = urlparse(cand)
+        if (
+            parsed.scheme not in ("http", "https")
+            or not parsed.hostname
+            or "." not in parsed.hostname
+        ):
+            return None
+        url = cand
+    else:
+        return None
+
+    r = subprocess.run(
+        ["open", "-a", str(app_path), url],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    if r.returncode != 0:
+        err = (r.stderr or r.stdout).strip()
+        return (
+            f"Couldn't open {url} in {app_path.stem}: {err}"
+            if err
+            else f"Couldn't open {url} in {app_path.stem}."
+        )
+    return f"Opened {url} in {app_path.stem}."
+
 
 _MAC_PROTECTED_QUIT = {
     "com.apple.finder",
