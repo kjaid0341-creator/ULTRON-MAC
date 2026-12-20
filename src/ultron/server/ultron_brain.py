@@ -1779,8 +1779,97 @@ def _quit_mac_app(raw: str) -> str | None:
     return f"Closed {app_path.stem} only."
 
 
+_QUIT_ULTRON_RE = re.compile(
+    r"^\W*(?:(?:hey|ok|okay)\s+)?(?:ultron\W+)?(?:please\s+|can you\s+|could you\s+)?"
+    r"quit (?:the )?(?:ultron|ultrons|ultran|altron|all\s*tron)(?: app)?(?: please)?[.!]*\W*$",
+    re.I,
+)
+
+
+def _quit_ultron() -> str:
+    """Shut down Ultron cleanly on macOS: HUD tab/window, wake listener, frontend, OmniRoute, backend."""
+    if sys.platform != "darwin":
+        return "Quit Ultron is configured for macOS only."
+    import subprocess
+
+    repo_root = str(Path(__file__).resolve().parents[3])
+    script = """
+import os, signal, subprocess, sys, time
+from pathlib import Path
+
+repo = Path(sys.argv[1])
+time.sleep(1.5)
+
+applescript = '''
+if application "Google Chrome" is running then
+  tell application "Google Chrome"
+    repeat with wi from (count of windows) to 1 by -1
+      set w to window wi
+      repeat with ti from (count of tabs of w) to 1 by -1
+        try
+          set t to tab ti of w
+          set u to URL of t
+          if u starts with "http://127.0.0.1:5173" or u starts with "http://localhost:5173" then
+            close t
+          end if
+        end try
+      end repeat
+    end repeat
+  end tell
+end if
+'''
+subprocess.run(["osascript", "-e", applescript], capture_output=True, check=False)
+
+def _stop_pid_if_matches(pid: int, needle: str) -> None:
+    if pid <= 1:
+        return
+    args = subprocess.run(
+        ["ps", "-p", str(pid), "-o", "args="],
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout
+    if needle in args:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+
+lock_file = Path.home() / ".openjarvis" / "mac_app.lock"
+if lock_file.exists():
+    raw = lock_file.read_text(encoding="utf-8").strip()
+    if raw.isdigit():
+        _stop_pid_if_matches(int(raw), "ultron.ultron_mac")
+
+for port, needle in ((5173, "vite"), (20128, "omniroute")):
+    out = subprocess.run(
+        ["lsof", "-nP", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"],
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout
+    for line in out.splitlines():
+        if line.strip().isdigit():
+            _stop_pid_if_matches(int(line.strip()), needle)
+
+ultron_bin = repo / ".venv" / "bin" / "ultron"
+if ultron_bin.exists():
+    subprocess.run([str(ultron_bin), "stop"], cwd=repo, capture_output=True, check=False)
+"""
+    subprocess.Popen(
+        [sys.executable, "-c", script, repo_root],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    return "Shutting down Ultron, sir."
+
+
 def _instant(conv: str, said: str) -> str | None:
     raw_said = said.strip()
+    if _QUIT_ULTRON_RE.fullmatch(raw_said):
+        return _quit_ultron()
     if gm := _GH_NAMED_RE.fullmatch(raw_said):
         res = _prepare_github_repo(conv, gm.group(2), gm.group(1), gm.group(3))
         if res is not None:
