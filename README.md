@@ -114,6 +114,16 @@ This fork adds native macOS convenience features on top of OpenUltron while keep
 
 ### macOS Quick Start
 
+**One-line install** (clones `ULTRON-MAC`, installs dependencies, builds `~/Applications/Ultron.app`, and registers login auto-start):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/kjaid0341-creator/ULTRON-MAC/main/install.sh | bash
+```
+
+*(Pass `--no-launch-agent` via `bash -s -- --no-launch-agent` to skip auto-start on login, or override the clone path with `ULTRON_DIR=/path/to/dir`.)*
+
+**Or install manually:**
+
 ```bash
 git clone https://github.com/kjaid0341-creator/ULTRON-MAC.git OpenUltron
 cd OpenUltron
