@@ -306,6 +306,7 @@ export function CustomEndpointSetup({
             className="block w-full mt-1.5 px-3 py-2 rounded-lg text-sm outline-none"
             style={fieldStyle}
           >
+            <option value="omniroute">OmniRoute</option>
             <option value="lmstudio">LM Studio</option>
             <option value="vllm">vLLM</option>
             <option value="sglang">SGLang</option>
