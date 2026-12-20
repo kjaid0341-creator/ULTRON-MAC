@@ -1290,14 +1290,157 @@ _INSTANT: list[tuple[re.Pattern[str], Any]] = [
         ),
     ),
     (
-        re.compile(r"(open|launch|start) ([a-z][a-z ]{1,30})", re.I),
+        re.compile(
+            r"(?:please )?(?:open github and )?(?:make|create|start|open|new) (?:a )?(?:new )?"
+            r"(?:github )?(?:repo|repository)(?: page)?(?: please)?[.!]?",
+            re.I,
+        ),
+        lambda m: _open_github_new(),
+    ),
+    (
+        re.compile(r"(open|launch|start) ([a-z0-9][a-z0-9 —'-]{1,44})", re.I),
         lambda m: ("open_app", {"name": m.group(2).strip()}),
+    ),
+    (
+        re.compile(
+            r"(?:please )?(?:quit|close) (?:the |my )?"
+            r"([a-z0-9][a-z0-9 —'-]{1,44}?)(?: please)?[.!]?",
+            re.I,
+        ),
+        lambda m: _quit_mac_app(m.group(1)),
     ),
 ]
 
+_MAC_PROTECTED_QUIT = {
+    "com.apple.finder",
+    "com.apple.Terminal",
+    "com.google.antigravity",
+}
+
+
+_GH_NAMED_RE = re.compile(
+    r"^\W*(?:(?:hey|ok|okay)\s+)?(?:ultron\W+)?(?:please\s+|can you\s+|could you\s+)?"
+    r"(?:open github (?:and )?)?(?:make|create|new) (?:a )?(?:new )?"
+    r"(?:(public|private) )?(?:github )?(?:repo|repository)"
+    r"(?: (?:and )?(?:named|called|name)(?: as(?: a)?)?)? ([a-z0-9][a-z0-9 ._-]{0,80}?)"
+    r"(?: (public|private))?(?: please)?[.!]?\s*$",
+    re.I,
+)
+_GH_STOP = {
+    "on",
+    "in",
+    "for",
+    "a",
+    "an",
+    "the",
+    "new",
+    "repo",
+    "repository",
+    "github",
+    "please",
+    "public",
+    "private",
+    "page",
+    "named",
+    "called",
+    "name",
+    "as",
+}
+
+
+def _open_github_new() -> str:
+    import webbrowser
+
+    webbrowser.open("https://github.com/new")
+    return "Opened GitHub new repository page."
+
+
+def _prepare_github_repo(
+    conv: str, raw_name: str, vis_before: str | None, vis_after: str | None
+) -> str | None:
+    cleaned = raw_name.strip().lower()
+    if cleaned in _GH_STOP:
+        return None
+    slug = re.sub(r"\s+", "-", raw_name.strip()).strip(".-_")
+    if not slug or slug.lower() in _GH_STOP:
+        return None
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}", slug):
+        return f"'{raw_name.strip()}' isn't a valid GitHub repository name."
+    vis = "public" if (vis_before or vis_after or "").lower() == "public" else "private"
+    say = f"Create {vis} GitHub repo '{slug}'? Say yes or cancel."
+    _DRAFTS[conv] = {
+        "ts": time.time(),
+        "kind": "pc",
+        "mod": "ultron.server.pc_control",
+        "say": say,
+        "action": "create_github_repo",
+        "args": {"name": slug, "visibility": vis},
+    }
+    return say
+
+
+def _quit_mac_app(raw: str) -> str | None:
+    """Quit one exact installed macOS app by CFBundleIdentifier, never any other app."""
+    if sys.platform != "darwin":
+        return None
+    import plistlib
+    import subprocess
+
+    from ultron.server import pc_control
+
+    found = pc_control._find_mac_app(raw)
+    if found is None:
+        return None
+    _key, app_path = found
+    plist_path = app_path / "Contents" / "Info.plist"
+    try:
+        bundle_id = (
+            plistlib.loads(plist_path.read_bytes()).get("CFBundleIdentifier")
+            if plist_path.exists()
+            else None
+        )
+    except Exception:
+        bundle_id = None
+    if not isinstance(bundle_id, str) or not re.fullmatch(
+        r"[A-Za-z0-9._-]+", bundle_id
+    ):
+        return f"I couldn't find a bundle identifier for {app_path.stem}."
+    if bundle_id in _MAC_PROTECTED_QUIT:
+        return f"I won't quit {app_path.stem} by default so macOS, Ultron's servers, and this chat stay running."
+    script = (
+        f'if application id "{bundle_id}" is running then\n'
+        f'  tell application id "{bundle_id}" to quit\n'
+        f'  return "closed"\n'
+        f"else\n"
+        f'  return "not_running"\n'
+        f"end if"
+    )
+    r = subprocess.run(
+        ["osascript", "-e", script],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    if r.returncode != 0:
+        err = (r.stderr or r.stdout).strip()
+        return (
+            f"Couldn't quit {app_path.stem}: {err}"
+            if err
+            else f"Couldn't quit {app_path.stem}."
+        )
+    if r.stdout.strip() == "not_running":
+        return f"{app_path.stem} isn't running."
+    return f"Closed {app_path.stem} only."
+
 
 def _instant(conv: str, said: str) -> str | None:
-    text = _FILLER.sub("", said.strip())
+    raw_said = said.strip()
+    if gm := _GH_NAMED_RE.fullmatch(raw_said):
+        res = _prepare_github_repo(conv, gm.group(2), gm.group(1), gm.group(3))
+        if res is not None:
+            return res
+    text = _FILLER.sub("", raw_said)
     for pat, act in _INSTANT:
         m = pat.fullmatch(text)
         if not m:
@@ -1313,8 +1456,12 @@ def _instant(conv: str, said: str) -> str | None:
 
             key = args["name"].lower()
             # Only well-known apps; anything else ("open wikipedia and press F12") needs the model.
-            if (
+            if sys.platform == "darwin":
+                if pc_control._find_mac_app(args["name"]) is None:
+                    return None
+            elif (
                 key not in pc_control._ALIASES
+                and key not in pc_control._MAC_ALIASES
                 and key not in pc_control._start_menu_shortcuts()
             ):
                 return None

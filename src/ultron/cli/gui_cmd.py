@@ -309,6 +309,10 @@ def stop_frontend(*, state: dict | None = None) -> int | None:
 def _port_free(port: int) -> bool:
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            if sys.platform != "win32":
+                # Ignore lingering TIME_WAIT sockets after Vite stops; active
+                # listeners still fail bind() with EADDRINUSE on macOS/Linux.
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             probe.bind(("127.0.0.1", port))
     except OSError:
         return False

@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import subprocess
 import sys
 import time
 import webbrowser
@@ -196,6 +197,20 @@ _ALIASES = {
     "control panel": "control",
 }
 
+_MAC_ALIASES = {
+    "chrome": "google chrome",
+    "brave": "brave browser",
+    "settings": "system settings",
+    "system preferences": "system settings",
+    "files": "finder",
+    "file explorer": "finder",
+    "find my": "findmy",
+    "voice memos": "voicememos",
+    "quicktime": "quicktime player",
+    "auranotes": "auranotes — creative notes workspace 2",
+    "keychain": "keychain access",
+}
+
 
 # -- helpers -------------------------------------------------------------------
 
@@ -205,7 +220,9 @@ def _app_dirs() -> list[Path]:
     return [
         Path("/Applications"),
         Path("/System/Applications"),
+        Path("/System/Applications/Utilities"),
         Path("/Applications/Utilities"),
+        Path("/System/Library/CoreServices/Applications"),
         Path.home() / "Applications",
     ]
 
@@ -218,6 +235,12 @@ def _start_menu_shortcuts() -> dict[str, Path]:
         for root in _app_dirs():
             for app in root.glob("*.app"):
                 found.setdefault(app.stem.lower(), app)
+        for loc in (Path.home() / "Applications").glob("*.localized"):
+            for app in loc.glob("*.app"):
+                found.setdefault(app.stem.lower(), app)
+        finder = Path("/System/Library/CoreServices/Finder.app")
+        if finder.exists():
+            found.setdefault("finder", finder)
         return found
     roots = [
         Path(os.environ.get("ProgramData", r"C:\ProgramData"))
@@ -306,6 +329,40 @@ def _startup_entries() -> list[dict[str, Any]]:
     return out
 
 
+def _norm_app_key(name: str) -> str:
+    """Normalize spaces and hyphens only (for speech quirks like 'anti-gravity IDE')."""
+    return re.sub(r"[\s-]+", "", name.lower())
+
+
+def _find_mac_app(
+    name: str, apps: dict[str, Path] | None = None
+) -> tuple[str, Path] | None:
+    """Exact macOS app/alias lookup ignoring spaces and hyphens (no partial match)."""
+    if apps is None:
+        apps = _start_menu_shortcuts()
+    raw = re.sub(r"^(the|my)\s+", "", name.strip().lower()).strip()
+    norm_aliases = {_norm_app_key(k): v for k, v in _MAC_ALIASES.items()}
+    norm_apps = {_norm_app_key(k): k for k in apps}
+    cands = [raw]
+    trimmed = re.sub(r"\s+(app|application|browser|program)$", "", raw).strip()
+    if trimmed and trimmed != raw:
+        cands.append(trimmed)
+    for cand in cands:
+        if cand in apps:
+            return cand, apps[cand]
+        if cand in _MAC_ALIASES and _MAC_ALIASES[cand] in apps:
+            target = _MAC_ALIASES[cand]
+            return target, apps[target]
+        nc = _norm_app_key(cand)
+        if nc in norm_apps:
+            target = norm_apps[nc]
+            return target, apps[target]
+        if nc in norm_aliases and norm_aliases[nc] in apps:
+            target = norm_aliases[nc]
+            return target, apps[target]
+    return None
+
+
 # -- tools (called by the brain) ------------------------------------------------
 
 
@@ -325,6 +382,9 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
 
             focus(hwnd)
             return f"{target} was already open; I brought it to the front."
+        if _MAC and (found := _find_mac_app(target)):
+            open_path(str(found[1]))  # noqa: S606 -- an installed app
+            return f"Opened {found[1].stem}."
         if key in _ALIASES and not _MAC:  # the list holds Windows targets
             open_path(_ALIASES[key])  # a fixed allow-list target
             return f"Opened {target}."
@@ -498,6 +558,39 @@ def execute(action: str, args: dict[str, Any]) -> str:
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, _APPROVED) as k:
             winreg.SetValueEx(k, args["name"], 0, winreg.REG_BINARY, flag)
         return f"{args['name']} will {'now' if args['enabled'] else 'no longer'} start with Windows."
+
+    if action == "create_github_repo":
+        repo = str(args.get("name", "")).strip()
+        vis = "public" if args.get("visibility") == "public" else "private"
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}", repo):
+            return f"Invalid repository name: {repo!r}."
+        gh = shutil.which("gh") or "/opt/homebrew/bin/gh"
+        r = subprocess.run(
+            [gh, "repo", "create", repo, f"--{vis}"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        if r.returncode != 0:
+            err = (r.stderr or r.stdout).strip()
+            return (
+                f"Couldn't create {repo}: {err}"
+                if err
+                else f"Couldn't create {repo}."
+            )
+        url = next(
+            (
+                line.strip()
+                for line in (r.stdout + "\n" + r.stderr).splitlines()
+                if line.strip().startswith("https://github.com/")
+            ),
+            "",
+        )
+        if url:
+            webbrowser.open(url)
+            return f"Created {vis} GitHub repository {repo} and opened {url}."
+        return f"Created {vis} GitHub repository {repo}."
 
     return f"Unknown action {action}"
 
